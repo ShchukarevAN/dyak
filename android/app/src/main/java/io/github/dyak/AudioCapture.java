@@ -16,9 +16,14 @@ final class AudioCapture {
     private final Thread thread;
     private volatile boolean running = true;
     private volatile String error;
+    private final LevelListener levelListener;
+
+    interface LevelListener {
+        void onLevel(float level);
+    }
 
     @SuppressLint("MissingPermission")
-    static AudioCapture start() {
+    static AudioCapture start(LevelListener levelListener) {
         int minimum = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minimum <= 0) throw new IllegalStateException("микрофон не поддерживает 16 кГц mono");
@@ -32,11 +37,12 @@ final class AudioCapture {
             recorder.release();
             throw new IllegalStateException("не удалось открыть микрофон");
         }
-        return new AudioCapture(recorder);
+        return new AudioCapture(recorder, levelListener);
     }
 
-    private AudioCapture(AudioRecord recorder) {
+    private AudioCapture(AudioRecord recorder, LevelListener levelListener) {
         this.recorder = recorder;
+        this.levelListener = levelListener;
         recorder.startRecording();
         thread = new Thread(this::capture, "dyak-audio-capture");
         thread.start();
@@ -65,8 +71,19 @@ final class AudioCapture {
                     if (running) error = "ошибка чтения микрофона: " + count;
                     break;
                 }
+                double sumSquares = 0.0;
+                int peak = 0;
                 for (int i = 0; i < count && samples.size() < MAX_SAMPLES; i++) {
-                    samples.add(buffer[i] / 32768.0f);
+                    short value = buffer[i];
+                    float normalized = value / 32768.0f;
+                    samples.add(normalized);
+                    sumSquares += normalized * normalized;
+                    peak = Math.max(peak, Math.abs((int) value));
+                }
+                if (levelListener != null && count > 0) {
+                    float rms = (float) Math.sqrt(sumSquares / count);
+                    float level = Math.min(1.0f, Math.max(rms * 8.0f, peak / 32768.0f * 0.35f));
+                    levelListener.onLevel(level);
                 }
             }
         } finally {

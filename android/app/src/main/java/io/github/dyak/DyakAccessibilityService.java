@@ -19,6 +19,9 @@ import android.media.ToneGenerator;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.graphics.PixelFormat;
+import android.view.Gravity;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Toast;
@@ -56,6 +59,11 @@ public final class DyakAccessibilityService extends AccessibilityService {
     private AudioCapture capture;
     private GigaAmTranscriber transcriber;
     private AccessibilityNodeInfo target;
+    private CharSequence targetText;
+    private int targetSelectionStart = -1;
+    private int targetSelectionEnd = -1;
+    private WindowManager windowManager;
+    private RecordingOverlayView recordingOverlay;
     private int state = IDLE;
 
     public static boolean disableIfRunning() {
@@ -82,7 +90,12 @@ public final class DyakAccessibilityService extends AccessibilityService {
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (state != IDLE || event == null) return;
         AccessibilityNodeInfo source = event.getSource();
-        if (source != null && source.isEditable()) rememberTarget(source);
+        if (source != null && source.isEditable()
+                && (source.isFocused()
+                || event.getEventType() == AccessibilityEvent.TYPE_VIEW_FOCUSED
+                || event.getEventType() == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)) {
+            rememberTarget(source);
+        }
     }
 
     @Override
@@ -94,6 +107,7 @@ public final class DyakAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         getAccessibilityButtonController().unregisterAccessibilityButtonCallback(buttonCallback);
         cancelRecording();
+        removeRecordingOverlay();
         worker.shutdownNow();
         if (transcriber != null) {
             transcriber.close();
@@ -124,10 +138,15 @@ public final class DyakAccessibilityService extends AccessibilityService {
         }
         rememberCurrentInput();
         try {
-            capture = AudioCapture.start();
+            capture = AudioCapture.start(level -> main.post(() -> {
+                if (state == RECORDING && recordingOverlay != null) {
+                    recordingOverlay.setLevel(level);
+                }
+            }));
             state = RECORDING;
+            showRecordingOverlay();
             beep(ToneGenerator.TONE_PROP_BEEP);
-            notifyUser("Запись… нажмите кнопку ещё раз для остановки");
+            notifyUser("Запись… нажмите значок микрофона или кнопку ещё раз для остановки");
         } catch (RuntimeException error) {
             capture = null;
             state = IDLE;
@@ -139,6 +158,7 @@ public final class DyakAccessibilityService extends AccessibilityService {
         AudioCapture active = capture;
         capture = null;
         state = PROCESSING;
+        removeRecordingOverlay();
         beep(ToneGenerator.TONE_PROP_ACK);
         notifyUser("Распознавание GigaAM…");
         worker.execute(() -> {
@@ -195,6 +215,9 @@ public final class DyakAccessibilityService extends AccessibilityService {
     private void rememberTarget(AccessibilityNodeInfo node) {
         releaseTarget();
         target = AccessibilityNodeInfo.obtain(node);
+        targetText = node.getText();
+        targetSelectionStart = node.getTextSelectionStart();
+        targetSelectionEnd = node.getTextSelectionEnd();
     }
 
     private void releaseTarget() {
@@ -202,6 +225,9 @@ public final class DyakAccessibilityService extends AccessibilityService {
             target.recycle();
             target = null;
         }
+        targetText = null;
+        targetSelectionStart = -1;
+        targetSelectionEnd = -1;
     }
 
     private void insertAndCopy(String recognized) {
@@ -209,17 +235,26 @@ public final class DyakAccessibilityService extends AccessibilityService {
         ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         clipboard.setPrimaryClip(ClipData.newPlainText("Дьяк", text));
         AccessibilityNodeInfo input = target;
-        if (input == null || !input.refresh()) {
+        if (input == null) {
             rememberCurrentInput();
             input = target;
+        } else {
+            input.refresh();
         }
         if (input == null || !input.isEditable()) {
             notifyUser("Текст скопирован; текстовое поле не найдено");
             return;
         }
-        String existing = input.getText() == null ? "" : input.getText().toString();
+        CharSequence currentText = input.getText();
+        String existing = currentText == null
+                ? (targetText == null ? "" : targetText.toString())
+                : currentText.toString();
+        int selectionStart = input.getTextSelectionStart();
+        int selectionEnd = input.getTextSelectionEnd();
+        if (selectionStart < 0) selectionStart = targetSelectionStart;
+        if (selectionEnd < 0) selectionEnd = targetSelectionEnd;
         TextInsertion.MergeResult merged = TextInsertion.merge(
-                existing, input.getTextSelectionStart(), input.getTextSelectionEnd(), text);
+                existing, selectionStart, selectionEnd, text);
         Bundle setText = new Bundle();
         setText.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, merged.text);
         boolean inserted = input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setText);
@@ -240,6 +275,7 @@ public final class DyakAccessibilityService extends AccessibilityService {
     private void cancelRecording() {
         AudioCapture active = capture;
         capture = null;
+        removeRecordingOverlay();
         if (active != null) worker.execute(() -> {
             try {
                 active.stop();
@@ -247,6 +283,38 @@ public final class DyakAccessibilityService extends AccessibilityService {
             }
         });
         state = IDLE;
+    }
+
+    private void showRecordingOverlay() {
+        if (recordingOverlay != null) return;
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        recordingOverlay = new RecordingOverlayView(this, view -> stopAndTranscribe());
+        int size = Math.round(72 * getResources().getDisplayMetrics().density);
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                size,
+                size,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        params.y = Math.round(88 * getResources().getDisplayMetrics().density);
+        try {
+            windowManager.addView(recordingOverlay, params);
+        } catch (RuntimeException error) {
+            recordingOverlay = null;
+            notifyUser("Не удалось показать индикатор записи");
+        }
+    }
+
+    private void removeRecordingOverlay() {
+        if (recordingOverlay == null || windowManager == null) return;
+        try {
+            windowManager.removeView(recordingOverlay);
+        } catch (IllegalArgumentException ignored) {
+        }
+        recordingOverlay = null;
     }
 
     private void notifyUser(String message) {
