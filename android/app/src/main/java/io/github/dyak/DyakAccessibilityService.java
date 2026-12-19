@@ -333,7 +333,7 @@ public final class DyakAccessibilityService extends AccessibilityService {
         String progress = String.format(Locale.US, "%d%% — %.1f / %.1f MiB",
                 percent, downloaded / 1048576.0, total / 1048576.0);
         Notification notification = new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_dyak)
+                .setSmallIcon(R.drawable.ic_dyak_status)
                 .setContentTitle("Загрузка GigaAM")
                 .setContentText(progress)
                 .setProgress(100, percent, false)
