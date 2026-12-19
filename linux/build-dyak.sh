@@ -11,6 +11,9 @@ if ! command -v cargo >/dev/null 2>&1; then
 fi
 
 export CARGO_TARGET_DIR="$ROOT/build-cache"
+# Keep local usernames and build-machine paths out of strings embedded by rustc.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/home/dyak"
 cargo build --locked --release --bin dyak
 install -Dm755 "$CARGO_TARGET_DIR/release/dyak" "$ROOT/dyak"
+strip --strip-debug "$ROOT/dyak" 2>/dev/null || true
 echo "Готово: $ROOT/dyak"

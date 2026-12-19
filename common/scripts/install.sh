@@ -59,6 +59,7 @@ ensure_modern_rust
 "$ROOT/scripts/bootstrap-model.sh"
 
 cd "$ROOT"
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/home/dyak"
 cargo build --locked --release --bin dyak
 
 ICON_DIR=${HOME}/.local/share/icons/hicolor/256x256/apps

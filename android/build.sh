@@ -81,5 +81,7 @@ yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
 
 cd "$ROOT"
 "$GRADLE/bin/gradle" --no-daemon clean test lint assembleDebug
+# The debug variant is signed by the local Android debug keystore and can be
+# installed immediately. A production release needs the maintainer's own key.
 install -Dm644 app/build/outputs/apk/debug/app-debug.apk "$ROOT/Дьяк.apk"
 echo "Готово: $ROOT/Дьяк.apk"

@@ -41,6 +41,8 @@ cd "$SOURCE"
 mkdir -p "$BUILD_TMP"
 export TMPDIR="$BUILD_TMP"
 export CARGO_TARGET_DIR
+# Keep local usernames and build-machine paths out of strings embedded by rustc.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${HOME}=/home/dyak"
 if command -v rustup >/dev/null 2>&1 \
     && rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
     cargo xwin build --locked --release --target "$TARGET" --bin dyak-windows
@@ -57,6 +59,7 @@ else
         --locked --release --target "$TARGET" --bin dyak-windows
 fi
 install -Dm755 "$CARGO_TARGET_DIR/$TARGET/release/dyak-windows.exe" "$OUTPUT"
+strip --strip-debug "$OUTPUT" 2>/dev/null || true
 
 if command -v file >/dev/null 2>&1; then
     file "$OUTPUT"
