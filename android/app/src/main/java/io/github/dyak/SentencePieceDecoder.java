@@ -92,7 +92,10 @@ final class SentencePieceDecoder {
         switch (wire) {
             case 0: readVarint(bytes, cursor); return;
             case 1: cursor.index += 8; break;
-            case 2: cursor.index += checkedLength(readVarint(bytes, cursor), bytes.length - cursor.index); break;
+            case 2:
+                int length = checkedLength(readVarint(bytes, cursor), bytes.length - cursor.index);
+                cursor.index += length;
+                break;
             case 5: cursor.index += 4; break;
             default: throw new IOException("неподдерживаемый protobuf wire type " + wire);
         }
