@@ -21,6 +21,7 @@ import android.widget.Toast;
 public final class MainActivity extends Activity {
     public static final String PREFS = "dyak_settings";
     public static final String PREF_NOTIFICATIONS = "notifications";
+    public static final String EXTRA_REQUEST_MICROPHONE = "request_microphone";
     private static final int AUDIO_PERMISSION_REQUEST = 10;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 11;
 
@@ -28,7 +29,10 @@ public final class MainActivity extends Activity {
     private CheckBox notifications;
     private TextView status;
     private Button modelButton;
+    private Button microphoneButton;
+    private Button notificationButton;
     private boolean refreshing;
+    private boolean openAccessibilityAfterPermission;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -57,6 +61,16 @@ public final class MainActivity extends Activity {
         notifications = checkBox("Показывать всплывающие уведомления");
         content.addView(accessibility);
         content.addView(notifications);
+
+        microphoneButton = new Button(this);
+        microphoneButton.setText("Разрешить микрофон");
+        microphoneButton.setOnClickListener(view -> requestMicrophoneIfNeeded());
+        content.addView(microphoneButton);
+
+        notificationButton = new Button(this);
+        notificationButton.setText("Разрешить уведомления");
+        notificationButton.setOnClickListener(view -> requestNotificationsIfNeeded());
+        content.addView(notificationButton);
 
         status = text("", 15, Color.DKGRAY);
         status.setPadding(0, dp(18), 0, dp(18));
@@ -91,13 +105,14 @@ public final class MainActivity extends Activity {
         accessibility.setOnCheckedChangeListener((button, enabled) -> {
             if (refreshing) return;
             if (enabled) {
-                requestMicrophoneIfNeeded();
-                requestNotificationsIfNeeded();
-                openAccessibilitySettings();
+                openAccessibilityAfterPermission = true;
+                continueAccessibilitySetup();
             } else if (!DyakAccessibilityService.disableIfRunning()) {
                 openAccessibilitySettings();
             }
         });
+
+        handleIntent(getIntent());
     }
 
     @Override
@@ -113,23 +128,55 @@ public final class MainActivity extends Activity {
                 (results.length == 0 || results[0] != PackageManager.PERMISSION_GRANTED)) {
             Toast.makeText(this, "Без микрофона диктовка не работает", Toast.LENGTH_LONG).show();
         }
+        if (requestCode == AUDIO_PERMISSION_REQUEST &&
+                results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            continueAccessibilitySetup();
+        } else if (requestCode == NOTIFICATION_PERMISSION_REQUEST
+                && openAccessibilityAfterPermission) {
+            openAccessibilityAfterPermission = false;
+            openAccessibilitySettings();
+        }
         refreshStatus();
     }
 
-    private void requestMicrophoneIfNeeded() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION_REQUEST);
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_MICROPHONE, false)) {
+            requestMicrophoneIfNeeded();
         }
     }
 
-    private void requestNotificationsIfNeeded() {
+    private boolean requestMicrophoneIfNeeded() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, AUDIO_PERMISSION_REQUEST);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean requestNotificationsIfNeeded() {
         if (android.os.Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(
                     new String[]{Manifest.permission.POST_NOTIFICATIONS},
                     NOTIFICATION_PERMISSION_REQUEST);
+            return false;
         }
+        return true;
+    }
+
+    private void continueAccessibilitySetup() {
+        if (!requestMicrophoneIfNeeded()) return;
+        if (!requestNotificationsIfNeeded()) return;
+        openAccessibilityAfterPermission = false;
+        openAccessibilitySettings();
     }
 
     private void downloadModel() {
@@ -167,6 +214,14 @@ public final class MainActivity extends Activity {
         refreshing = true;
         accessibility.setChecked(enabled);
         refreshing = false;
+        microphoneButton.setEnabled(!microphone);
+        microphoneButton.setText(microphone ? "Микрофон разрешён" : "Разрешить микрофон");
+        boolean notificationPermission = android.os.Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        notificationButton.setEnabled(!notificationPermission);
+        notificationButton.setText(notificationPermission
+                ? "Уведомления разрешены" : "Разрешить уведомления");
         boolean modelReady = ModelManager.isComplete(this);
         modelButton.setEnabled(!modelReady);
         modelButton.setText(modelReady ? R.string.model_installed : R.string.download_model);

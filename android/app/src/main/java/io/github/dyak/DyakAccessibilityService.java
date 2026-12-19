@@ -134,6 +134,10 @@ public final class DyakAccessibilityService extends AccessibilityService {
     private void startRecording() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             notifyUser("Откройте Дьяк и разрешите доступ к микрофону");
+            Intent open = new Intent(this, MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    .putExtra(MainActivity.EXTRA_REQUEST_MICROPHONE, true);
+            startActivity(open);
             return;
         }
         rememberCurrentInput();
