@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Дьяк</string>
+    <string name="accessibility_description">Кнопка диктовки: записывает русскую речь, вставляет текст в текущее поле и копирует его в буфер обмена.</string>
+    <string name="download_model">Скачать локальную модель GigaAM</string>
+    <string name="model_installed">Модель GigaAM установлена</string>
+    <string name="download_error">Ошибка загрузки: %1$s</string>
+    <string name="service_enabled">включена</string>
+    <string name="service_disabled">выключена</string>
+    <string name="microphone_allowed">разрешён</string>
+    <string name="microphone_denied">не разрешён</string>
+    <string name="model_ready">GigaAM v3 готова</string>
+    <string name="model_required">нужно скачать 851 MiB</string>
+    <string name="status_format">Служба: %1$s\nМикрофон: %2$s\nМодель: %3$s</string>
+</resources>

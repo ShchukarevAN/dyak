@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Дьяк
+Comment=Локальная русская диктовка
+Exec=dyak daemon
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

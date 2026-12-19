@@ -1,0 +1,21 @@
+# Local VCS metadata and build caches
+common/.git/
+common/target/
+common/scripts/__pycache__/
+android/.gradle/
+android/build/
+android/app/build/
+linux/build-cache/
+linux/build-temp/
+windows/build-cache/
+windows/build-temp/
+
+# Local runtime data
+*.wav
+*.log
+*.pyc
+**/settings.json
+
+# Oversized generated distributions
+android/Дьяк.apk
+linux/Type-4.0.0-linux-x86_64.AppImage

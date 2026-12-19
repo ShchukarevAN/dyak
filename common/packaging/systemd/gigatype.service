@@ -1,0 +1,15 @@
+[Unit]
+Description=Дьяк — local Russian voice typing
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/dyak daemon
+ExecStopPost=/usr/bin/rm -f %t/gigatype-recording.wav %t/gigatype-transcribing
+Restart=on-failure
+RestartSec=2
+Environment=GIGATYPE_MODEL=%h/.local/share/dyak/models/gigaam-v3-e2e-rnnt
+
+[Install]
+WantedBy=graphical-session.target

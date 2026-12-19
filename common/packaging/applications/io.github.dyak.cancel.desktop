@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Отменить запись Дьяка
+Comment=Отменить текущую голосовую запись
+Exec=dyak cancel
+Icon=process-stop
+Terminal=false
+NoDisplay=true
+Categories=Utility;Accessibility;
+X-KDE-Shortcuts=

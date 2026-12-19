@@ -1,0 +1,15 @@
+[Unit]
+Description=Дьяк — локальная русская диктовка
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/dyak-tray
+ExecStopPost=/usr/bin/rm -f %t/dyak-recording.wav %t/dyak-transcribing
+Restart=on-failure
+RestartSec=2
+Environment=GIGATYPE_MODEL=%h/.local/share/dyak/models/gigaam-v3-e2e-rnnt
+
+[Install]
+WantedBy=graphical-session.target

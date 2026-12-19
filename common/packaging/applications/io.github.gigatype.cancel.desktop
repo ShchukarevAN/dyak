@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Отменить запись Дьяка
+Comment=Discard the current private voice recording
+Exec=dyak cancel
+Icon=process-stop
+Terminal=false
+NoDisplay=true
+Categories=Utility;Accessibility;
+X-KDE-Shortcuts=
