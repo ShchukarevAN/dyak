@@ -240,13 +240,26 @@ def default_tag() -> str:
     return RELEASE_TAG
 
 
-def ensure_tag_available(tag: str) -> None:
+def ensure_tag_available(tag: str) -> bool:
     git(["check-ref-format", f"refs/tags/{tag}"])
     result = git(["ls-remote", "--tags", "--refs", "origin", f"refs/tags/{tag}"], check=False)
     if result.returncode:
         raise PublishError("Не удалось проверить существование тега на GitHub; публикацию остановил.")
     if result.stdout.strip():
-        raise PublishError(f"Тег {tag} уже существует на GitHub. Запустите публикацию с другим --tag.")
+        release = subprocess.run(
+            ["gh", "release", "view", tag, "--repo", GITHUB_REPOSITORY],
+            cwd=PROJECT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if release.returncode:
+            raise PublishError(f"Тег {tag} уже существует, но GitHub Release не найден; выберите другой --tag.")
+        print(f"Release {tag} уже существует; после сборки обновлю его assets.")
+        return True
+    return False
 
 
 def build_all() -> list[Path]:
@@ -298,25 +311,26 @@ def push_pending() -> bool:
     return True
 
 
-def create_release(tag: str, artifacts: list[Path]) -> bool:
+def create_release(tag: str, artifacts: list[Path], release_exists: bool) -> bool:
     commit = git(["rev-parse", "HEAD"]).stdout.strip()
-    create_command = [
-        "gh",
-        "release",
-        "create",
-        tag,
-        "--repo",
-        GITHUB_REPOSITORY,
-        "--target",
-        commit,
-        "--title",
-        f"Дьяк {PROGRAM_VERSION}",
-        "--generate-notes",
-    ]
-    created = subprocess.run(create_command, cwd=PROJECT, text=True, encoding="utf-8", errors="replace")
-    if created.returncode:
-        print("Коммит уже отправлен, но GitHub Release создать не удалось.")
-        return False
+    if not release_exists:
+        create_command = [
+            "gh",
+            "release",
+            "create",
+            tag,
+            "--repo",
+            GITHUB_REPOSITORY,
+            "--target",
+            commit,
+            "--title",
+            f"Дьяк {PROGRAM_VERSION}",
+            "--generate-notes",
+        ]
+        created = subprocess.run(create_command, cwd=PROJECT, text=True, encoding="utf-8", errors="replace")
+        if created.returncode:
+            print("Коммит уже отправлен, но GitHub Release создать не удалось.")
+            return False
 
     upload_command = [
         "gh",
@@ -381,7 +395,7 @@ def publish(message: str | None, tag: str | None) -> int:
 
     selected_tag = tag or default_tag()
     ensure_gh()
-    ensure_tag_available(selected_tag)
+    release_exists = ensure_tag_available(selected_tag)
 
     print(f"Репозиторий: {PROJECT}")
     print(f"Ветка: {BRANCH}")
@@ -420,11 +434,11 @@ def publish(message: str | None, tag: str | None) -> int:
 
     paths = staged_paths()
     protected = [path for path in paths if is_protected(path)]
-    artifacts = [path for path in paths if is_build_artifact(path)]
+    staged_artifacts = [path for path in paths if is_build_artifact(path)]
     if protected:
         raise PublishError("Защищённые локальные файлы попали в staging: " + ", ".join(protected))
-    if artifacts:
-        raise PublishError("Сборки попали в staging вместо Release: " + ", ".join(artifacts))
+    if staged_artifacts:
+        raise PublishError("Сборки попали в staging вместо Release: " + ", ".join(staged_artifacts))
 
     if paths:
         findings = scan_staged(paths)
@@ -468,7 +482,7 @@ def publish(message: str | None, tag: str | None) -> int:
     if not push_pending():
         print("Release не создавался, поскольку коммит не подтверждён на origin/main.")
         return 1
-    return 0 if create_release(selected_tag, artifacts) else 1
+    return 0 if create_release(selected_tag, artifacts, release_exists) else 1
 
 
 def main() -> int:
