@@ -25,7 +25,7 @@ mod app {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Mutex, MutexGuard, OnceLock};
     use std::thread;
@@ -33,6 +33,12 @@ mod app {
 
     use crate::{audio, model};
     use serde::{Deserialize, Serialize};
+    use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSession,
+        GlobalSystemMediaTransportControlsSessionManager,
+        GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    };
+    use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
         POINT, WPARAM,
@@ -76,6 +82,7 @@ mod app {
     const ID_HIDE: i32 = 103;
     const ID_STATUS: i32 = 104;
     const ID_NOTIFICATIONS: i32 = 105;
+    const ID_VERSION: i32 = 106;
     const ID_TRAY_OPEN: usize = 201;
     const ID_TRAY_EXIT: usize = 202;
 
@@ -84,6 +91,7 @@ mod app {
     static mut HIDE_BOX: HWND = null_mut();
     static mut NOTIFICATIONS_BOX: HWND = null_mut();
     static mut STATUS_LABEL: HWND = null_mut();
+    static mut VERSION_LABEL: HWND = null_mut();
     static mut PROGRESS_BAR: HWND = null_mut();
     static mut AWAITING_KEY: bool = false;
     static mut DOWNLOAD_WINDOW_WAS_HIDDEN: bool = false;
@@ -149,10 +157,87 @@ mod app {
         Quit,
     }
 
+    struct WinRtApartment;
+
+    impl WinRtApartment {
+        fn initialize() -> Option<Self> {
+            unsafe { RoInitialize(RO_INIT_MULTITHREADED).ok()? };
+            Some(Self)
+        }
+    }
+
+    impl Drop for WinRtApartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    #[derive(Default)]
+    struct MediaPlaybackGuard {
+        paused_sessions: Vec<GlobalSystemMediaTransportControlsSession>,
+    }
+
+    impl MediaPlaybackGuard {
+        fn pause_playing() -> Self {
+            let Some(_apartment) = WinRtApartment::initialize() else {
+                return Self::default();
+            };
+            let paused_sessions = (|| -> windows::core::Result<_> {
+                let manager =
+                    GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.get()?;
+                let sessions = manager.GetSessions()?;
+                let mut paused = Vec::new();
+                for index in 0..sessions.Size()? {
+                    let Ok(session) = sessions.GetAt(index) else {
+                        continue;
+                    };
+                    let is_playing = session
+                        .GetPlaybackInfo()
+                        .and_then(|info| info.PlaybackStatus())
+                        .is_ok_and(|status| {
+                            status
+                                == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing
+                        });
+                    if is_playing
+                        && session
+                            .TryPauseAsync()
+                            .and_then(|operation| operation.get())
+                            .is_ok_and(|paused| paused)
+                    {
+                        paused.push(session);
+                    }
+                }
+                Ok(paused)
+            })()
+            .unwrap_or_default();
+            Self { paused_sessions }
+        }
+
+        fn resume(&mut self) {
+            if self.paused_sessions.is_empty() {
+                return;
+            }
+            let Some(_apartment) = WinRtApartment::initialize() else {
+                self.paused_sessions.clear();
+                return;
+            };
+            for session in self.paused_sessions.drain(..) {
+                let _ = session.TryPlayAsync().and_then(|operation| operation.get());
+            }
+        }
+    }
+
+    impl Drop for MediaPlaybackGuard {
+        fn drop(&mut self) {
+            self.resume();
+        }
+    }
+
     static WORKER: OnceLock<Sender<WorkerCommand>> = OnceLock::new();
     static CONFIG: OnceLock<Mutex<Config>> = OnceLock::new();
     static APP_WINDOW: AtomicIsize = AtomicIsize::new(0);
     static DOWNLOAD_PROGRESS: OnceLock<Mutex<DownloadProgress>> = OnceLock::new();
+    static TASKBAR_CREATED_MESSAGE: AtomicU32 = AtomicU32::new(0);
 
     fn config_state() -> MutexGuard<'static, Config> {
         CONFIG
@@ -655,13 +740,16 @@ try {
     fn worker_loop(rx: Receiver<WorkerCommand>) {
         let mut recorder: Option<audio::Recorder> = None;
         let mut transcriber: Option<model::GigaAm> = None;
+        let mut media_guard = MediaPlaybackGuard::default();
         while let Ok(command) = rx.recv() {
             match command {
                 WorkerCommand::Quit => break,
                 WorkerCommand::Toggle { .. } if recorder.is_none() => {
+                    let paused_media = MediaPlaybackGuard::pause_playing();
                     match audio::Recorder::start(None) {
                         Ok(active) => {
                             recorder = Some(active);
+                            media_guard = paused_media;
                             notify_tray("Дьяк", "Начало записи");
                             unsafe { MessageBeep(MB_ICONASTERISK) };
                         }
@@ -676,7 +764,9 @@ try {
                     let active = recorder.take().expect("recording state was checked");
                     notify_tray("Дьяк", "Распознавание");
                     let audio_path = app_data_dir().join("recording.wav");
-                    let result = active.stop(&audio_path).and_then(|stats| {
+                    let stopped = active.stop(&audio_path);
+                    media_guard.resume();
+                    let result = stopped.and_then(|stats| {
                         ensure_model()?;
                         env::set_var("GIGATYPE_MODEL", model_dir());
                         if transcriber.is_none() {
@@ -894,6 +984,12 @@ try {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        let taskbar_created = TASKBAR_CREATED_MESSAGE.load(Ordering::Relaxed);
+        if taskbar_created != 0 && message == taskbar_created {
+            remove_tray_icon(hwnd);
+            add_tray_icon(hwnd);
+            return 0;
+        }
         match message {
             WM_CREATE => {
                 APP_WINDOW.store(hwnd as isize, Ordering::Relaxed);
@@ -955,6 +1051,21 @@ try {
                     null(),
                 );
                 SendMessageW(PROGRESS_BAR, PBM_SETRANGE32, 0, 100);
+                VERSION_LABEL = CreateWindowExW(
+                    0,
+                    wide("STATIC").as_ptr(),
+                    wide(&format!("Версия: {}", env!("CARGO_PKG_VERSION"))).as_ptr(),
+                    WS_CHILD | WS_VISIBLE,
+                    26,
+                    284,
+                    430,
+                    22,
+                    hwnd,
+                    ID_VERSION as isize as _,
+                    null_mut(),
+                    null(),
+                );
+                SendMessageW(VERSION_LABEL, WM_SETFONT, font as usize, 1);
                 {
                     let config = config_state();
                     set_checked(HOTKEY_BOX, config.hotkey.is_some());
@@ -1193,6 +1304,10 @@ try {
                 return Err("не удалось инициализировать индикатор загрузки".into());
             }
             let instance: HINSTANCE = GetModuleHandleW(null());
+            TASKBAR_CREATED_MESSAGE.store(
+                RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+                Ordering::Relaxed,
+            );
             let class_name = wide(WINDOW_CLASS);
             let window_class = WNDCLASSW {
                 style: CS_HREDRAW | CS_VREDRAW,
@@ -1215,7 +1330,7 @@ try {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 500,
-                345,
+                375,
                 null_mut(),
                 null_mut(),
                 instance,

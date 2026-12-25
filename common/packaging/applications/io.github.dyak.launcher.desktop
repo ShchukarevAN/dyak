@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Дьяк
+GenericName=Голосовая диктовка
+Comment=Локальная голосовая диктовка и настройки
+Exec=dyak-tray --open-settings
+Icon=io.github.dyak
+Terminal=false
+StartupNotify=false
+Categories=Utility;Accessibility;
+Keywords=диктовка;голос;распознавание речи;

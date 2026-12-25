@@ -49,6 +49,9 @@ public final class MainActivity extends Activity {
         TextView title = text("Дьяк", 30, Color.rgb(25, 30, 45));
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         content.addView(title);
+        TextView version = text("Версия: " + BuildConfig.VERSION_NAME, 14, Color.GRAY);
+        version.setPadding(0, dp(2), 0, dp(8));
+        content.addView(version);
         TextView description = text(
                 "Диктовка в любом приложении через системную кнопку "
                         + "специальных возможностей. Текст вставляется в поле и копируется в буфер.",

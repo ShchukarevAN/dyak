@@ -35,8 +35,6 @@ install_build_dependencies() {
     sudo pacman -S --needed --noconfirm rust base-devel cmake pkgconf alsa-lib openssl curl python-pyqt6
   elif command -v pkg >/dev/null 2>&1; then
     sudo pkg install -y rust cmake pkgconf alsa-lib openssl curl
-  elif command -v brew >/dev/null 2>&1; then
-    brew install rust cmake pkg-config
   else
     echo "Install Rust, CMake, a C++ compiler, pkg-config, and ALSA headers, then rerun this installer." >&2
     exit 1
@@ -76,7 +74,8 @@ rm -f \
   "$APP_DIR/io.github.gigatype.desktop" \
   "$APP_DIR/io.github.gigatype.cancel.desktop" \
   "$APP_DIR/io.github.dyak.desktop" \
-  "$APP_DIR/io.github.dyak.cancel.desktop"
+  "$APP_DIR/io.github.dyak.cancel.desktop" \
+  "$APP_DIR/io.github.dyak.launcher.desktop"
 
 case "$(uname -s)" in
   Linux)
@@ -85,6 +84,8 @@ case "$(uname -s)" in
         "$APP_DIR/io.github.dyak.desktop"
       install -m 0644 packaging/applications/io.github.dyak.cancel.desktop \
         "$APP_DIR/io.github.dyak.cancel.desktop"
+      install -m 0644 packaging/applications/io.github.dyak.launcher.desktop \
+        "$APP_DIR/io.github.dyak.launcher.desktop"
       if command -v kbuildsycoca6 >/dev/null 2>&1; then
         kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
       fi

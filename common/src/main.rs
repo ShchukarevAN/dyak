@@ -31,6 +31,7 @@ const HELP: &str = "Дьяк — локальная русская диктов�
 Usage: gigatype <command>
 
 Commands:
+  --version    Show the current program version
   toggle       Start speaking, or stop and insert the transcription
   cancel       Discard the current recording
   status       Show whether Дьяк is idle, recording, or transcribing
@@ -1846,6 +1847,13 @@ fn send_daemon(command: &str) -> Result<String, String> {
 
 fn main() {
     let args = env::args().skip(1).collect::<Vec<_>>();
+    if args
+        .first()
+        .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-V" | "version"))
+    {
+        println!("Дьяк {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.is_empty() || matches!(args[0].as_str(), "help" | "--help" | "-h") {
         print!("{HELP}");
         return;

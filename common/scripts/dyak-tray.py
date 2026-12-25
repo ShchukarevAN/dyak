@@ -422,6 +422,16 @@ def acquire_single_instance_lock():
     return lock
 
 
+def open_settings_in_running_instance():
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/dyak-{os.getuid()}"))
+    try:
+        pid = int((runtime / LOCK_NAME).read_text(encoding="utf-8").strip())
+        os.kill(pid, signal.SIGUSR1)
+    except (OSError, ValueError):
+        return 1
+    return 0
+
+
 class SettingsDialog(QDialog):
     def __init__(self, controller):
         super().__init__()
@@ -442,6 +452,7 @@ class SettingsDialog(QDialog):
         self.calibration = QPushButton("Калибровать голос…")
         self.status = QLabel(f"Кнопка диктовки: {controller.config['hotkey']}")
         self.status.setWordWrap(True)
+        self.version = QLabel(application_version())
 
         self.hotkey.setChecked(controller.config["hotkey_enabled"])
         self.autostart.setChecked(controller.config["autostart"])
@@ -454,6 +465,7 @@ class SettingsDialog(QDialog):
             self.notifications,
             self.calibration,
             self.status,
+            self.version,
         ):
             layout.addWidget(widget)
 
@@ -462,7 +474,6 @@ class SettingsDialog(QDialog):
         self.hide_window.toggled.connect(controller.set_hide_window)
         self.notifications.toggled.connect(controller.set_notifications)
         self.calibration.clicked.connect(controller.start_calibration)
-
     def closeEvent(self, event):
         event.ignore()
         self.hide()
@@ -479,6 +490,19 @@ class SettingsDialog(QDialog):
             )
             return
         super().keyPressEvent(event)
+
+
+def application_version():
+    try:
+        result = subprocess.run(
+            [str(BIN), "--version"], text=True, capture_output=True, timeout=2
+        )
+        parts = result.stdout.strip().split()
+        if result.returncode == 0 and parts:
+            return f"Версия: {parts[-1]}"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "Версия: недоступна"
 
 
 class CalibrationDialog(QDialog):
@@ -1014,15 +1038,24 @@ class DyakTray:
 
 
 def main():
+    open_settings = "--open-settings" in sys.argv[1:]
     instance_lock = acquire_single_instance_lock()
     if instance_lock is None:
+        if open_settings:
+            return open_settings_in_running_instance()
         return 0
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     if not QSystemTrayIcon.isSystemTrayAvailable():
         print("Системный трей недоступен в текущей графической сессии", file=sys.stderr)
         return 1
-    DyakTray(app)
+    tray = DyakTray(app)
+    signal.signal(
+        signal.SIGUSR1,
+        lambda _signum, _frame: QTimer.singleShot(0, tray.show_settings),
+    )
+    if open_settings:
+        QTimer.singleShot(0, tray.show_settings)
     result = app.exec()
     instance_lock.close()
     return result

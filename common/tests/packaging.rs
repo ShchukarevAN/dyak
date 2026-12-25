@@ -54,13 +54,11 @@ fn linux_prefers_the_desktop_audio_server_and_checks_alsa_fallback_headers() {
 }
 
 #[test]
-fn release_covers_the_major_unix_package_managers() {
+fn release_covers_available_linux_package_formats() {
     for path in [
         "packaging/appimage/AppRun",
         "packaging/debian/control",
         "packaging/rpm/gigatype.spec",
-        "packaging/homebrew/gigatype.rb",
-        "flake.nix",
     ] {
         assert!(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
