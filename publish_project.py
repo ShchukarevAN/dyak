@@ -300,12 +300,11 @@ def push_pending() -> bool:
 
 def create_release(tag: str, artifacts: list[Path]) -> bool:
     commit = git(["rev-parse", "HEAD"]).stdout.strip()
-    command = [
+    create_command = [
         "gh",
         "release",
         "create",
         tag,
-        *(str(path) for path in artifacts),
         "--repo",
         GITHUB_REPOSITORY,
         "--target",
@@ -314,11 +313,49 @@ def create_release(tag: str, artifacts: list[Path]) -> bool:
         f"Дьяк {PROGRAM_VERSION}",
         "--generate-notes",
     ]
-    result = subprocess.run(command, cwd=PROJECT, text=True, encoding="utf-8", errors="replace")
-    if result.returncode:
+    created = subprocess.run(create_command, cwd=PROJECT, text=True, encoding="utf-8", errors="replace")
+    if created.returncode:
         print("Коммит уже отправлен, но GitHub Release создать не удалось.")
         return False
-    print(f"Сборки опубликованы: https://github.com/{GITHUB_REPOSITORY}/releases/tag/{tag}")
+
+    upload_command = [
+        "gh",
+        "release",
+        "upload",
+        tag,
+        *(str(path) for path in artifacts),
+        "--repo",
+        GITHUB_REPOSITORY,
+        "--clobber",
+    ]
+    uploaded = subprocess.run(upload_command, cwd=PROJECT, text=True, encoding="utf-8", errors="replace")
+    if uploaded.returncode:
+        print("Release создан, но загрузка бинарников не завершилась. Commit уже отправлен.")
+        return False
+
+    verified = subprocess.run(
+        [
+            "gh", "release", "view", tag,
+            "--repo", GITHUB_REPOSITORY,
+            "--json", "assets",
+            "--jq", ".assets[].name",
+        ],
+        cwd=PROJECT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    expected_names = {path.name for path in artifacts}
+    uploaded_names = set(verified.stdout.splitlines()) if verified.returncode == 0 else set()
+    missing = expected_names - uploaded_names
+    if verified.returncode or missing:
+        detail = ", ".join(sorted(missing)) if missing else verified.stderr.strip()
+        print(f"Release создан, но проверка assets не подтвердила все сборки: {detail}")
+        return False
+
+    print(f"Все {len(expected_names)} сборки загружены: https://github.com/{GITHUB_REPOSITORY}/releases/tag/{tag}")
     return True
 
 
