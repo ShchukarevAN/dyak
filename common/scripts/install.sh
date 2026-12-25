@@ -64,6 +64,7 @@ ICON_DIR=${HOME}/.local/share/icons/hicolor/256x256/apps
 install -d "$BIN_DIR" "$DATA_DIR" "$APP_DIR" "$ICON_DIR"
 install -m 0755 target/release/dyak "$BIN_DIR/dyak"
 install -m 0755 scripts/dyak-tray.py "$BIN_DIR/dyak-tray"
+install -m 0644 calibration-phrases.txt "$DATA_DIR/calibration-phrases.txt"
 install -m 0644 packaging/icons/hicolor/256x256/apps/io.github.dyak.png \
   "$ICON_DIR/io.github.dyak.png"
 # Compatibility alias for stale desktop shortcuts from the source project.

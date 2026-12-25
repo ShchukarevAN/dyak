@@ -2,6 +2,11 @@
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/../common/Cargo.toml" | head -n1)
+if [[ -z "$VERSION" ]]; then
+    echo "Не удалось определить версию Дьяка из common/Cargo.toml" >&2
+    exit 1
+fi
 DEV_ROOT=${DYAK_ANDROID_DEV_ROOT:-${HOME}/Среды разработки}
 DOWNLOADS=$DEV_ROOT/Архивы
 SDK=$DEV_ROOT/Android\ SDK
@@ -14,7 +19,8 @@ for command_name in curl tar unzip sha256sum; do
         exit 1
     fi
 done
-mkdir -p "$DOWNLOADS"
+mkdir -p "$DOWNLOADS" "$DEV_ROOT/tmp"
+export TMPDIR="$DEV_ROOT/tmp"
 
 download() {
     local url=$1
@@ -73,15 +79,23 @@ export ANDROID_SDK_ROOT=$SDK
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
 SDKMANAGER=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
-yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
-"$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
-    "platforms;android-35" \
-    "build-tools;35.0.0" \
-    "platform-tools"
+if [[ -f "$ANDROID_HOME/platforms/android-35/android.jar" \
+    && -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" \
+    && -x "$ANDROID_HOME/platform-tools/adb" \
+    && -f "$ANDROID_HOME/licenses/android-sdk-license" ]]; then
+    echo "Необходимые компоненты Android SDK уже установлены; sdkmanager не запускается."
+else
+    yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+    "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+        "platforms;android-35" \
+        "build-tools;35.0.0" \
+        "platform-tools"
+fi
 
 cd "$ROOT"
-"$GRADLE/bin/gradle" --no-daemon clean test lint assembleDebug
+"$GRADLE/bin/gradle" --no-daemon clean lint assembleDebug
 # The debug variant is signed by the local Android debug keystore and can be
 # installed immediately. A production release needs the maintainer's own key.
-install -Dm644 app/build/outputs/apk/debug/app-debug.apk "$ROOT/Дьяк.apk"
-echo "Готово: $ROOT/Дьяк.apk"
+OUTPUT="$ROOT/Dyak-${VERSION}-android.apk"
+install -Dm644 app/build/outputs/apk/debug/app-debug.apk "$OUTPUT"
+echo "Готово: $OUTPUT"

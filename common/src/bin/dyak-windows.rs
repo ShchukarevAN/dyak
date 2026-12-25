@@ -25,7 +25,7 @@ mod app {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Mutex, MutexGuard, OnceLock};
     use std::thread;
@@ -77,12 +77,14 @@ mod app {
     const WM_TRAY: u32 = WM_APP + 1;
     const WM_DOWNLOAD_PROGRESS: u32 = WM_APP + 2;
     const WM_DOWNLOAD_FINISHED: u32 = WM_APP + 3;
+    const WM_CALIBRATION_RESULT: u32 = WM_APP + 4;
     const ID_HOTKEY: i32 = 101;
     const ID_AUTOSTART: i32 = 102;
     const ID_HIDE: i32 = 103;
     const ID_STATUS: i32 = 104;
     const ID_NOTIFICATIONS: i32 = 105;
     const ID_VERSION: i32 = 106;
+    const ID_CALIBRATION: i32 = 107;
     const ID_TRAY_OPEN: usize = 201;
     const ID_TRAY_EXIT: usize = 202;
 
@@ -92,9 +94,14 @@ mod app {
     static mut NOTIFICATIONS_BOX: HWND = null_mut();
     static mut STATUS_LABEL: HWND = null_mut();
     static mut VERSION_LABEL: HWND = null_mut();
+    static mut CALIBRATION_BUTTON: HWND = null_mut();
+    static mut CALIBRATION_LABEL: HWND = null_mut();
     static mut PROGRESS_BAR: HWND = null_mut();
     static mut AWAITING_KEY: bool = false;
     static mut DOWNLOAD_WINDOW_WAS_HIDDEN: bool = false;
+    static CALIBRATION_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static RECORDING_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static CALIBRATION_RESULT: OnceLock<Mutex<Option<Result<String, String>>>> = OnceLock::new();
 
     struct InstanceGuard(HANDLE);
 
@@ -153,9 +160,29 @@ mod app {
     }
 
     enum WorkerCommand {
-        Toggle { target_window: isize },
+        Toggle {
+            target_window: isize,
+            calibration: bool,
+        },
         Quit,
     }
+
+    #[derive(Clone)]
+    struct CalibrationObservation {
+        expected: String,
+        recognized: String,
+        score: f64,
+    }
+
+    #[derive(Default)]
+    struct CalibrationRun {
+        active: bool,
+        phrases: Vec<String>,
+        position: usize,
+        observations: Vec<CalibrationObservation>,
+    }
+
+    static CALIBRATION: OnceLock<Mutex<CalibrationRun>> = OnceLock::new();
 
     struct WinRtApartment;
 
@@ -320,6 +347,87 @@ mod app {
 
     fn history_path() -> PathBuf {
         app_data_dir().join("history.jsonl")
+    }
+
+    fn calibration_profile_path() -> PathBuf {
+        app_data_dir().join("calibration").join("profile.json")
+    }
+
+    fn normalize_calibration_text(input: &str) -> String {
+        let mut output = String::new();
+        let mut pending_space = false;
+        for character in input.chars() {
+            if character.is_alphabetic() {
+                if pending_space && !output.is_empty() {
+                    output.push(' ');
+                }
+                output.extend(character.to_lowercase());
+                pending_space = false;
+            } else if !output.is_empty() {
+                pending_space = true;
+            }
+        }
+        output.replace('ё', "е")
+    }
+
+    fn apply_personalization(input: &str) -> String {
+        let Ok(profile_text) = fs::read_to_string(calibration_profile_path()) else {
+            return input.to_string();
+        };
+        let Ok(profile) = serde_json::from_str::<serde_json::Value>(&profile_text) else {
+            return input.to_string();
+        };
+        let normalized = normalize_calibration_text(input);
+        if let Some(replacement) = profile
+            .get("phrase_corrections")
+            .and_then(|items| items.get(&normalized))
+            .and_then(|item| item.get("to"))
+            .and_then(serde_json::Value::as_str)
+        {
+            return replacement.to_string();
+        }
+        let Some(corrections) = profile
+            .get("word_corrections")
+            .and_then(serde_json::Value::as_object)
+        else {
+            return input.to_string();
+        };
+        input
+            .split_whitespace()
+            .map(|token| {
+                let leading = token
+                    .chars()
+                    .take_while(|character| !character.is_alphabetic())
+                    .collect::<String>();
+                let trailing = token
+                    .chars()
+                    .rev()
+                    .take_while(|character| !character.is_alphabetic())
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>();
+                let start = leading.len();
+                let end = token.len().saturating_sub(trailing.len());
+                let word = token.get(start..end).unwrap_or(token);
+                let Some(correction) = corrections.get(&normalize_calibration_text(word)) else {
+                    return token.to_string();
+                };
+                let count = correction
+                    .get("count")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_default();
+                let Some(replacement) = correction.get("to").and_then(serde_json::Value::as_str)
+                else {
+                    return token.to_string();
+                };
+                if count < 2 {
+                    return token.to_string();
+                }
+                format!("{leading}{replacement}{trailing}")
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn postprocess(input: &str) -> String {
@@ -739,16 +847,19 @@ try {
 
     fn worker_loop(rx: Receiver<WorkerCommand>) {
         let mut recorder: Option<audio::Recorder> = None;
+        let mut recording_calibration = false;
         let mut transcriber: Option<model::GigaAm> = None;
         let mut media_guard = MediaPlaybackGuard::default();
         while let Ok(command) = rx.recv() {
             match command {
                 WorkerCommand::Quit => break,
-                WorkerCommand::Toggle { .. } if recorder.is_none() => {
+                WorkerCommand::Toggle { calibration, .. } if recorder.is_none() => {
                     let paused_media = MediaPlaybackGuard::pause_playing();
                     match audio::Recorder::start(None) {
                         Ok(active) => {
                             recorder = Some(active);
+                            RECORDING_ACTIVE.store(true, Ordering::Relaxed);
+                            recording_calibration = calibration;
                             media_guard = paused_media;
                             notify_tray("Дьяк", "Начало записи");
                             unsafe { MessageBeep(MB_ICONASTERISK) };
@@ -760,8 +871,11 @@ try {
                         ),
                     }
                 }
-                WorkerCommand::Toggle { target_window } => {
+                WorkerCommand::Toggle { target_window, .. } => {
                     let active = recorder.take().expect("recording state was checked");
+                    RECORDING_ACTIVE.store(false, Ordering::Relaxed);
+                    let calibration = recording_calibration;
+                    recording_calibration = false;
                     notify_tray("Дьяк", "Распознавание");
                     let audio_path = app_data_dir().join("recording.wav");
                     let stopped = active.stop(&audio_path);
@@ -784,7 +898,12 @@ try {
                     let _ = fs::remove_file(audio_path);
                     match result {
                         Ok(raw) => {
-                            let text = postprocess(&raw);
+                            if calibration {
+                                publish_calibration_result(Ok(raw));
+                                continue;
+                            }
+                            let personalized = apply_personalization(&raw);
+                            let text = postprocess(&personalized);
                             if !text.is_empty() {
                                 save_history(&text);
                                 if let Err(error) = insert_text(&text, target_window) {
@@ -806,12 +925,330 @@ try {
                             }
                         }
                         Err(error) => {
-                            show_message(APP_NAME, &format!("Ошибка распознавания:\n{error}"), true)
+                            if calibration {
+                                publish_calibration_result(Err(error));
+                            } else {
+                                show_message(
+                                    APP_NAME,
+                                    &format!("Ошибка распознавания:\n{error}"),
+                                    true,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    fn publish_calibration_result(result: Result<String, String>) {
+        if let Some(slot) = CALIBRATION_RESULT.get() {
+            *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(result);
+        }
+        let hwnd = APP_WINDOW.load(Ordering::Relaxed) as HWND;
+        if !hwnd.is_null() {
+            unsafe { PostMessageW(hwnd, WM_CALIBRATION_RESULT, 0, 0) };
+        }
+    }
+
+    fn calibration_confidence(run: &CalibrationRun) -> f64 {
+        if run.observations.is_empty() {
+            return 0.0;
+        }
+        let start = run.observations.len().saturating_sub(8);
+        let recent = &run.observations[start..];
+        recent.iter().map(|item| item.score).sum::<f64>() / recent.len() as f64
+    }
+
+    fn calibration_similarity(expected: &str, recognized: &str) -> f64 {
+        let left = normalize_calibration_text(expected);
+        let right = normalize_calibration_text(recognized);
+        let left: Vec<_> = left.split_whitespace().collect();
+        let right: Vec<_> = right.split_whitespace().collect();
+        if left.is_empty() {
+            return 0.0;
+        }
+        let mut previous = vec![0_usize; right.len() + 1];
+        let mut current = vec![0_usize; right.len() + 1];
+        for left_word in &left {
+            for (index, right_word) in right.iter().enumerate() {
+                current[index + 1] = if left_word == right_word {
+                    previous[index] + 1
+                } else {
+                    current[index].max(previous[index + 1])
+                };
+            }
+            std::mem::swap(&mut previous, &mut current);
+            current.fill(0);
+        }
+        2.0 * previous[right.len()] as f64 / (left.len() + right.len()) as f64
+    }
+
+    fn shuffled_calibration_phrases() -> Vec<String> {
+        let mut phrases: Vec<_> = include_str!("../../calibration-phrases.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
+        let mut seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64
+            | 1;
+        for index in (1..phrases.len()).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            phrases.swap(index, (seed as usize) % (index + 1));
+        }
+        phrases
+    }
+
+    unsafe fn update_calibration_ui(status: &str) {
+        let run = CALIBRATION
+            .get()
+            .expect("calibration state is initialized")
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if run.active && run.position < run.phrases.len() {
+            let confidence = calibration_confidence(&run) * 100.0;
+            set_text(
+                CALIBRATION_LABEL,
+                &format!(
+                    "{}\nПройдено фраз: {} из 40 · уверенность: {:.0}%",
+                    run.phrases[run.position],
+                    run.observations.len(),
+                    confidence
+                ),
+            );
+            set_text(CALIBRATION_BUTTON, "Остановить калибровку");
+            ShowWindow(PROGRESS_BAR, SW_SHOW);
+            SendMessageW(PROGRESS_BAR, PBM_SETRANGE32, 0, 40);
+            SendMessageW(PROGRESS_BAR, PBM_SETPOS, run.observations.len().min(40), 0);
+        } else {
+            set_text(CALIBRATION_BUTTON, "Калибровать голос…");
+            set_text(CALIBRATION_LABEL, status);
+            ShowWindow(PROGRESS_BAR, SW_HIDE);
+            SendMessageW(PROGRESS_BAR, PBM_SETRANGE32, 0, 100);
+            SendMessageW(PROGRESS_BAR, PBM_SETPOS, 0, 0);
+        }
+        drop(run);
+    }
+
+    unsafe fn toggle_calibration() {
+        if CALIBRATION_ACTIVE.load(Ordering::Relaxed) {
+            CALIBRATION_ACTIVE.store(false, Ordering::Relaxed);
+            if let Some(run) = CALIBRATION.get() {
+                run.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .active = false;
+            }
+            update_calibration_ui("Калибровка остановлена. Предыдущий профиль сохранён.");
+            return;
+        }
+        if RECORDING_ACTIVE.load(Ordering::Relaxed) {
+            show_message(
+                APP_NAME,
+                "Сначала завершите текущую запись, затем начните калибровку.",
+                false,
+            );
+            return;
+        }
+        if config_state().hotkey.is_none() {
+            show_message(
+                APP_NAME,
+                "Сначала выберите кнопку для диктовки в настройках.",
+                false,
+            );
+            return;
+        }
+        let phrases = shuffled_calibration_phrases();
+        if phrases.is_empty() {
+            show_message(APP_NAME, "Не найден список фраз для калибровки.", true);
+            return;
+        }
+        if let Some(run) = CALIBRATION.get() {
+            *run.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = CalibrationRun {
+                active: true,
+                phrases,
+                position: 0,
+                observations: Vec::new(),
+            };
+        }
+        if let Some(result) = CALIBRATION_RESULT.get() {
+            *result
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
+        CALIBRATION_ACTIVE.store(true, Ordering::Relaxed);
+        update_calibration_ui("Нажмите выбранную кнопку, произнесите фразу и нажмите её ещё раз.");
+    }
+
+    fn save_calibration_profile(run: &CalibrationRun, confidence: f64) -> Result<(), String> {
+        use std::collections::HashMap;
+
+        let mut phrase_corrections = serde_json::Map::new();
+        let mut word_corrections: HashMap<String, (String, u32)> = HashMap::new();
+        for observation in &run.observations {
+            let expected = normalize_calibration_text(&observation.expected);
+            let recognized = normalize_calibration_text(&observation.recognized);
+            if recognized.is_empty() || recognized == expected || observation.score < 0.55 {
+                continue;
+            }
+            let count = phrase_corrections
+                .get(&recognized)
+                .and_then(|item: &serde_json::Value| item.get("count"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or_default()
+                + 1;
+            phrase_corrections.insert(
+                recognized.clone(),
+                serde_json::json!({"to": observation.expected, "count": count}),
+            );
+            let old_words: Vec<_> = recognized.split_whitespace().collect();
+            let new_words: Vec<_> = expected.split_whitespace().collect();
+            if old_words.len() == new_words.len() {
+                for (source, target) in old_words.into_iter().zip(new_words) {
+                    if source == target {
+                        continue;
+                    }
+                    let correction = word_corrections
+                        .entry(source.to_string())
+                        .or_insert_with(|| (target.to_string(), 0));
+                    correction.0 = target.to_string();
+                    correction.1 += 1;
+                }
+            }
+        }
+        let word_corrections = word_corrections
+            .into_iter()
+            .map(|(source, (target, count))| {
+                (source, serde_json::json!({"to": target, "count": count}))
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let observations = run
+            .observations
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "expected": item.expected,
+                    "recognized": item.recognized,
+                    "score": item.score,
+                })
+            })
+            .collect::<Vec<_>>();
+        let profile = serde_json::json!({
+            "version": 1,
+            "method": "calibration-correction-v1",
+            "samples": run.observations.len(),
+            "confidence": confidence,
+            "observations": observations,
+            "phrase_corrections": phrase_corrections,
+            "word_corrections": word_corrections,
+        });
+        let path = calibration_profile_path();
+        let parent = path
+            .parent()
+            .ok_or_else(|| "не удалось определить папку профиля".to_string())?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let temporary = path.with_extension("json.tmp");
+        let data = serde_json::to_vec_pretty(&profile).map_err(|error| error.to_string())?;
+        fs::write(&temporary, data).map_err(|error| error.to_string())?;
+        if path.exists() {
+            fs::remove_file(&path).map_err(|error| error.to_string())?;
+        }
+        fs::rename(temporary, path).map_err(|error| error.to_string())
+    }
+
+    unsafe fn handle_calibration_result() {
+        let result = CALIBRATION_RESULT.get().and_then(|slot| {
+            slot.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+        });
+        let Some(result) = result else {
+            return;
+        };
+        let Some(state) = CALIBRATION.get() else {
+            return;
+        };
+        let mut run = state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !run.active {
+            return;
+        }
+        let recognized = match result {
+            Ok(text) => text,
+            Err(error) => {
+                set_text(
+                    CALIBRATION_LABEL,
+                    &format!("Запись не принята: {error}\nПовторите текущую фразу."),
+                );
+                return;
+            }
+        };
+        let Some(expected) = run.phrases.get(run.position).cloned() else {
+            return;
+        };
+        let score = calibration_similarity(&expected, &recognized);
+        run.observations.push(CalibrationObservation {
+            expected,
+            recognized: recognized.clone(),
+            score,
+        });
+        let completed = run.observations.len();
+        let confidence = calibration_confidence(&run);
+        let recent_good = run
+            .observations
+            .iter()
+            .rev()
+            .take(8)
+            .filter(|item| item.score >= 0.70)
+            .count();
+        let enough = completed >= 12 && confidence >= 0.82 && recent_good >= 6;
+        let finished = enough || completed >= 40;
+        if finished {
+            match save_calibration_profile(&run, confidence) {
+                Ok(()) => {
+                    run.active = false;
+                    CALIBRATION_ACTIVE.store(false, Ordering::Relaxed);
+                    set_text(CALIBRATION_BUTTON, "Калибровать голос…");
+                    set_text(
+                        CALIBRATION_LABEL,
+                        &format!(
+                            "Калибровка завершена: {completed} фраз, уверенность {:.0}%. Профиль сохранён локально.",
+                            confidence * 100.0
+                        ),
+                    );
+                    ShowWindow(PROGRESS_BAR, SW_HIDE);
+                    SendMessageW(PROGRESS_BAR, PBM_SETRANGE32, 0, 100);
+                    SendMessageW(PROGRESS_BAR, PBM_SETPOS, 0, 0);
+                }
+                Err(error) => {
+                    set_text(
+                        CALIBRATION_LABEL,
+                        &format!("Не удалось сохранить профиль: {error}"),
+                    );
+                }
+            }
+            return;
+        }
+        run.position += 1;
+        set_text(
+            CALIBRATION_LABEL,
+            &format!(
+                "{}\nРаспознано: {} · совпадение {:.0}% · пройдено {} из 40 · уверенность {:.0}%",
+                run.phrases[run.position],
+                recognized,
+                score * 100.0,
+                completed,
+                confidence * 100.0
+            ),
+        );
+        SendMessageW(PROGRESS_BAR, PBM_SETRANGE32, 0, 40);
+        SendMessageW(PROGRESS_BAR, PBM_SETPOS, completed, 0);
     }
 
     fn set_autostart(enabled: bool) -> Result<(), String> {
@@ -1021,15 +1458,45 @@ try {
                 HIDE_BOX = create_box(ID_HIDE, 112, "Не показывать окно в дальнейшем");
                 NOTIFICATIONS_BOX =
                     create_box(ID_NOTIFICATIONS, 156, "Показывать всплывающие уведомления");
+                CALIBRATION_BUTTON = CreateWindowExW(
+                    0,
+                    wide("BUTTON").as_ptr(),
+                    wide("Калибровать голос…").as_ptr(),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+                    26,
+                    198,
+                    190,
+                    30,
+                    hwnd,
+                    ID_CALIBRATION as isize as _,
+                    null_mut(),
+                    null(),
+                );
+                SendMessageW(CALIBRATION_BUTTON, WM_SETFONT, font as usize, 1);
+                CALIBRATION_LABEL = CreateWindowExW(
+                    0,
+                    wide("STATIC").as_ptr(),
+                    wide("Калибровка использует выбранную кнопку диктовки.").as_ptr(),
+                    WS_CHILD | WS_VISIBLE,
+                    26,
+                    237,
+                    430,
+                    68,
+                    hwnd,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                );
+                SendMessageW(CALIBRATION_LABEL, WM_SETFONT, font as usize, 1);
                 STATUS_LABEL = CreateWindowExW(
                     0,
                     wide("STATIC").as_ptr(),
                     wide("Настройки сохраняются автоматически").as_ptr(),
                     WS_CHILD | WS_VISIBLE,
                     26,
-                    204,
+                    312,
                     430,
-                    38,
+                    42,
                     hwnd,
                     ID_STATUS as isize as _,
                     null_mut(),
@@ -1042,7 +1509,7 @@ try {
                     null(),
                     WS_CHILD | PBS_SMOOTH,
                     26,
-                    249,
+                    365,
                     430,
                     22,
                     hwnd,
@@ -1057,7 +1524,7 @@ try {
                     wide(&format!("Версия: {}", env!("CARGO_PKG_VERSION"))).as_ptr(),
                     WS_CHILD | WS_VISIBLE,
                     26,
-                    284,
+                    401,
                     430,
                     22,
                     hwnd,
@@ -1128,6 +1595,7 @@ try {
                         config_state().notifications = checked(NOTIFICATIONS_BOX);
                         save_current_config();
                     }
+                    ID_CALIBRATION => toggle_calibration(),
                     x if x as usize == ID_TRAY_OPEN => {
                         ShowWindow(hwnd, SW_SHOW);
                         SetForegroundWindow(hwnd);
@@ -1202,8 +1670,13 @@ try {
                 if let Some(worker) = WORKER.get() {
                     let _ = worker.send(WorkerCommand::Toggle {
                         target_window: GetForegroundWindow() as isize,
+                        calibration: CALIBRATION_ACTIVE.load(Ordering::Relaxed),
                     });
                 }
+                0
+            }
+            WM_CALIBRATION_RESULT => {
+                handle_calibration_result();
                 0
             }
             WM_DOWNLOAD_PROGRESS => {
@@ -1290,6 +1763,12 @@ try {
         CONFIG
             .set(Mutex::new(load_config()))
             .map_err(|_| "конфигурация уже инициализирована".to_string())?;
+        CALIBRATION
+            .set(Mutex::new(CalibrationRun::default()))
+            .map_err(|_| "калибровка уже инициализирована".to_string())?;
+        CALIBRATION_RESULT
+            .set(Mutex::new(None))
+            .map_err(|_| "результат калибровки уже инициализирован".to_string())?;
         let (worker, commands) = mpsc::channel();
         WORKER
             .set(worker)
@@ -1330,7 +1809,7 @@ try {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 500,
-                375,
+                455,
                 null_mut(),
                 null_mut(),
                 instance,

@@ -65,6 +65,7 @@ public final class DyakAccessibilityService extends AccessibilityService {
     private WindowManager windowManager;
     private RecordingOverlayView recordingOverlay;
     private int state = IDLE;
+    private boolean calibrationRecording;
 
     public static boolean disableIfRunning() {
         DyakAccessibilityService service = current.get();
@@ -140,7 +141,9 @@ public final class DyakAccessibilityService extends AccessibilityService {
             startActivity(open);
             return;
         }
-        rememberCurrentInput();
+        calibrationRecording = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE)
+                .getBoolean("calibration_active", false);
+        if (!calibrationRecording) rememberCurrentInput();
         try {
             capture = AudioCapture.start(level -> main.post(() -> {
                 if (state == RECORDING && recordingOverlay != null) {
@@ -161,6 +164,8 @@ public final class DyakAccessibilityService extends AccessibilityService {
     private void stopAndTranscribe() {
         AudioCapture active = capture;
         capture = null;
+        boolean calibration = calibrationRecording;
+        calibrationRecording = false;
         state = PROCESSING;
         removeRecordingOverlay();
         beep(ToneGenerator.TONE_PROP_ACK);
@@ -171,13 +176,30 @@ public final class DyakAccessibilityService extends AccessibilityService {
                 if (transcriber == null) transcriber = new GigaAmTranscriber(this);
                 String recognized = transcriber.transcribe(samples);
                 if (recognized.trim().isEmpty()) throw new IllegalStateException("речь не распознана");
+                if (calibration) {
+                    sendCalibrationResult(recognized, null);
+                    main.post(() -> {
+                        state = IDLE;
+                        releaseTarget();
+                    });
+                    return;
+                }
+                String personalized = TextInsertion.personalize(this, recognized);
                 main.post(() -> {
-                    insertAndCopy(recognized);
+                    insertAndCopy(personalized);
                     state = IDLE;
                     releaseTarget();
                     beep(ToneGenerator.TONE_PROP_ACK);
                 });
             } catch (Exception error) {
+                if (calibration) {
+                    sendCalibrationResult(null, error.getMessage());
+                    main.post(() -> {
+                        state = IDLE;
+                        releaseTarget();
+                    });
+                    return;
+                }
                 main.post(() -> {
                     state = IDLE;
                     releaseTarget();
@@ -186,6 +208,13 @@ public final class DyakAccessibilityService extends AccessibilityService {
                 });
             }
         });
+    }
+
+    private void sendCalibrationResult(String text, String error) {
+        Intent result = new Intent(CalibrationActivity.ACTION_RESULT).setPackage(getPackageName());
+        if (text != null) result.putExtra(CalibrationActivity.EXTRA_TEXT, text);
+        if (error != null) result.putExtra(CalibrationActivity.EXTRA_ERROR, error);
+        sendBroadcast(result);
     }
 
     private void downloadModel() {

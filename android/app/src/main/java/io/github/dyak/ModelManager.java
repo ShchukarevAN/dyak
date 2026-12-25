@@ -99,7 +99,7 @@ final class ModelManager {
         connection.setConnectTimeout(30_000);
         connection.setReadTimeout(60_000);
         connection.setInstanceFollowRedirects(true);
-        connection.setRequestProperty("User-Agent", "Dyak-Android/0.3.0");
+        connection.setRequestProperty("User-Agent", "Dyak-Android/0.3.5");
         if (offset > 0) connection.setRequestProperty("Range", "bytes=" + offset + "-");
         int status = connection.getResponseCode();
         if (offset > 0 && status == HttpURLConnection.HTTP_OK) {

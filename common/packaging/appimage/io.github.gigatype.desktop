@@ -2,7 +2,7 @@
 Type=Application
 Name=Дьяк
 Comment=Локальная русская диктовка
-Exec=dyak
+Exec=AppRun --open-settings
 Icon=io.github.dyak
 Categories=Utility;Accessibility;
 Terminal=false

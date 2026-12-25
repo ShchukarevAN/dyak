@@ -1,4 +1,13 @@
 #!/bin/sh
 HERE=$(dirname "$(readlink -f "$0")")
 export PATH="$HERE/usr/bin:$PATH"
+if [ "$#" -eq 0 ] || [ "$1" = "--open-settings" ]; then
+  if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import PyQt6' >/dev/null 2>&1; then
+    echo "Для окна настроек AppImage нужны Python 3 и PyQt6 (python-pyqt6)." >&2
+    exit 1
+  fi
+  export DYAK_BIN="$HERE/usr/bin/dyak"
+  export DYAK_CALIBRATION_PHRASES="$HERE/usr/share/dyak/calibration-phrases.txt"
+  exec python3 "$HERE/usr/bin/dyak-tray" "$@"
+fi
 exec "$HERE/usr/bin/dyak" "$@"

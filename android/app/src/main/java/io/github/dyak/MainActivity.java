@@ -84,6 +84,12 @@ public final class MainActivity extends Activity {
         modelButton.setOnClickListener(view -> downloadModel());
         content.addView(modelButton);
 
+        Button calibrationButton = new Button(this);
+        calibrationButton.setText("Калибровать голос…");
+        calibrationButton.setOnClickListener(view ->
+                startActivity(new Intent(this, CalibrationActivity.class)));
+        content.addView(calibrationButton);
+
         Button openSettings = new Button(this);
         openSettings.setText("Открыть специальные возможности");
         openSettings.setOnClickListener(view -> openAccessibilitySettings());

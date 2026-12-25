@@ -4,7 +4,12 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 SOURCE=$(cd -- "$ROOT/../common" && pwd)
 TARGET=x86_64-pc-windows-msvc
-OUTPUT="$ROOT/Дьяк.exe"
+VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$SOURCE/Cargo.toml" | head -n1)
+if [[ -z "$VERSION" ]]; then
+    echo "Не удалось определить версию Дьяка из common/Cargo.toml" >&2
+    exit 1
+fi
+OUTPUT="$ROOT/Dyak-${VERSION}-windows-x86_64.exe"
 BUILD_TMP="$ROOT/build-temp"
 CARGO_TARGET_DIR="$ROOT/build-cache"
 

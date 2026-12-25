@@ -2,6 +2,12 @@ plugins {
     id "com.android.application"
 }
 
+def commonManifest = new File(rootDir, "../common/Cargo.toml")
+def appVersion = commonManifest.readLines("UTF-8")
+        .find { it ==~ /^version = \"[^\"]+\"$/ }
+        ?.replaceAll(/^version = \"|\"$/, "")
+if (!appVersion) throw new GradleException("Не удалось прочитать версию из common/Cargo.toml")
+
 android {
     namespace "io.github.dyak"
     compileSdk 35
@@ -14,8 +20,8 @@ android {
         applicationId "io.github.dyak"
         minSdk 26
         targetSdk 35
-        versionCode 3
-        versionName "0.3.4"
+        versionCode 4
+        versionName appVersion
 
         testInstrumentationRunner "android.app.InstrumentationTestRunner"
     }

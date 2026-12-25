@@ -17,5 +17,7 @@ windows/build-temp/
 **/settings.json
 
 # Oversized generated distributions
-android/Дьяк.apk
+android/Dyak-*-android.apk
+linux/Dyak-*-linux-x86_64.AppImage
+windows/Dyak-*-windows-x86_64.exe
 linux/Type-4.0.0-linux-x86_64.AppImage

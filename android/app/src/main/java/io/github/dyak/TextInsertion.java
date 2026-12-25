@@ -1,7 +1,76 @@
 package io.github.dyak;
 
+import android.content.Context;
+
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 final class TextInsertion {
+    private static final Pattern WORD = Pattern.compile("^([^\\p{L}]*)([\\p{L}]+)([^\\p{L}]*)$");
+
     private TextInsertion() {}
+
+    static String personalize(Context context, String input) {
+        File profileFile = new File(context.getFilesDir(), "calibration/profile.json");
+        try {
+            JSONObject profile = new JSONObject(readUtf8(profileFile));
+            String phrase = normalize(input);
+            JSONObject phraseCorrections = profile.optJSONObject("phrase_corrections");
+            JSONObject phraseCorrection = phraseCorrections == null
+                    ? null : phraseCorrections.optJSONObject(phrase);
+            if (phraseCorrection != null && phraseCorrection.has("to")) {
+                return phraseCorrection.getString("to");
+            }
+            JSONObject corrections = profile.optJSONObject("word_corrections");
+            if (corrections == null) return input;
+            StringBuilder output = new StringBuilder();
+            String[] tokens = input.split("\\s+");
+            for (String token : tokens) {
+                if (output.length() > 0) output.append(' ');
+                Matcher matcher = WORD.matcher(token);
+                if (!matcher.matches()) {
+                    output.append(token);
+                    continue;
+                }
+                JSONObject correction = corrections.optJSONObject(normalize(matcher.group(2)));
+                if (correction == null || correction.optInt("count") < 2) {
+                    output.append(token);
+                } else {
+                    output.append(matcher.group(1))
+                            .append(correction.optString("to", matcher.group(2)))
+                            .append(matcher.group(3));
+                }
+            }
+            return output.toString();
+        } catch (Exception ignored) {
+            return input;
+        }
+    }
+
+    private static String readUtf8(File file) throws Exception {
+        try (FileInputStream input = new FileInputStream(file);
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int count;
+            while ((count = input.read(buffer)) >= 0) output.write(buffer, 0, count);
+            return output.toString("UTF-8");
+        }
+    }
+
+    static String normalize(String input) {
+        return (input == null ? "" : input.toLowerCase(Locale.ROOT))
+                .replace('ё', 'е')
+                .replaceAll("[^\\p{IsCyrillic}a-z]+", " ")
+                .trim()
+                .replaceAll("\\s+", " ");
+    }
 
     static String postprocess(String input) {
         String text = input == null ? "" : input.trim().replaceAll("\\s+", " ");

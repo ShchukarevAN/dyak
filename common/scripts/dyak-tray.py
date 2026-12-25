@@ -7,7 +7,6 @@ import signal
 import subprocess
 import sys
 import fcntl
-import difflib
 import random
 import re
 from pathlib import Path
@@ -29,7 +28,7 @@ from PyQt6.QtWidgets import (
 )
 
 
-BIN = Path.home() / ".local" / "bin" / "dyak"
+BIN = Path(os.environ.get("DYAK_BIN", Path.home() / ".local" / "bin" / "dyak"))
 LOG = Path.home() / ".local" / "share" / "dyak" / "tray-daemon.log"
 CONFIG = Path.home() / ".config" / "dyak" / "settings.json"
 ICON = Path.home() / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps" / "io.github.dyak.png"
@@ -41,77 +40,17 @@ KDE_ACTION_ID = [
     "Дьяк — русская диктовка",
 ]
 
-# The single, versioned calibration corpus used by the tray. It deliberately
-# mixes stressed and unstressed vowels, consonant clusters, palatalized sounds,
-# sibilants, and short function words instead of being a list of isolated
-# syllables. The sentences are short enough to record comfortably and varied
-# enough to expose pronunciation-specific substitutions.
-CALIBRATION_PHRASES = (
-    "Бабушка варит борщ в большой белой кастрюле.",
-    "Витя вытер вымытый велосипед и вышел во двор.",
-    "Громкий гусь гнал гусеницу к густой траве.",
-    "Дядя Дима держит девять деревянных досок.",
-    "Елена едет на электричке через еловый лес.",
-    "Жёлтый жук жужжит возле железной изгороди.",
-    "Зоя зажгла зелёную лампу в зимнем саду.",
-    "Ира ищет иголку и изучает старый атлас.",
-    "Коля купил киви, клюкву и кислый кефир.",
-    "Лёша ловко ловит лёгкий мяч левой рукой.",
-    "Маша моет маленькую медную миску.",
-    "Нина нанизала на нитку новые бусины.",
-    "Олег открыл окно и увидел облако.",
-    "Пётр печёт пышные пироги с персиками.",
-    "Рита режет редис и рыжую морковь.",
-    "Саша сушит семь синих свитеров.",
-    "Таня точит тонкий карандаш.",
-    "Утром утка уронила узелок у улья.",
-    "Федя фотографирует фиолетовый фикус.",
-    "Храбрый хорёк хранит хлеб в хижине.",
-    "Цапля целый час цедила воду из кувшина.",
-    "Четыре чайки чистят чёрные чайники.",
-    "Широкая шапка лежит в шкафу.",
-    "Щенок щёлкает зубами и щекочет щёткой щёку.",
-    "Эдик экономит энергию и выключает экран.",
-    "Юра юрко юлит у южного склона.",
-    "Яша ясно объясняет, ямка здесь или рядом.",
-    "Съешь же ещё этих мягких французских булок, да выпей чаю.",
-    "В тихом поле пашут плугом после дождя.",
-    "На широкой площади звучит духовой оркестр.",
-    "Мокрый щавель вырос у старого колодца.",
-    "Пчела собирает пыльцу с белой акации.",
-    "Звонкий колокольчик качается на ветру.",
-    "Красная краска сохнет на картонной коробке.",
-    "Семь маленьких мышей нашли сыр под крышей.",
-    "Вежливый почтальон принёс свежую газету.",
-    "Тёплый ветер быстро высушил мокрое пальто.",
-    "Дождь прошёл, и в луже отражается радуга.",
-    "Чай остыл, но сахар ещё не растворился.",
-    "Вечером фонари освещают узкую улицу.",
-    "Мягкая шерсть щекочет ладонь и шею.",
-    "Старый трактор тянет тяжёлый прицеп.",
-    "Повар смешал муку, масло, яйца и мёд.",
-    "Рыба быстро скрылась в прозрачной воде.",
-    "В коробке лежат ножницы, клей и цветная бумага.",
-    "Пассажир проверил билет перед посадкой.",
-    "У берега растут камыши, осока и ива.",
-    "На заснеженной крыше блестит утренний иней.",
-    "Глубокий колодец отдаёт прохладным эхом.",
-    "Скорый поезд промчался мимо станции.",
-    "В аптеке продают мазь, бинты и витамины.",
-    "Новый проект требует точного расчёта.",
-    "Собака спокойно спит возле тёплой печи.",
-    "В шкафу нашли старый флажок и жёлтый шарф.",
-    "Мальчик бережно поднял раненую птицу.",
-    "Синие сумерки опустились на тихий посёлок.",
-    "Кран капает, пока мастер меняет прокладку.",
-    "Девочка нарисовала ёлку, яблоко и облако.",
-    "Зимой дороги покрываются льдом и снегом.",
-    "Острый нож лежит справа от доски.",
-    "В саду созрели вишни, сливы и абрикосы.",
-    "Ласточка свила гнездо под крышей сарая.",
-    "Каждый участник должен говорить спокойно и чётко.",
-    "Пожалуйста, повторите короткую фразу ещё раз.",
+CALIBRATION_PHRASES_PATH = Path(
+    os.environ.get(
+        "DYAK_CALIBRATION_PHRASES",
+        Path.home() / ".local" / "share" / "dyak" / "calibration-phrases.txt",
+    )
 )
+CALIBRATION_PHRASES = tuple(
+    line.strip()
+    for line in CALIBRATION_PHRASES_PATH.read_text(encoding="utf-8").splitlines()
+    if line.strip()
+) if CALIBRATION_PHRASES_PATH.is_file() else ()
 
 CALIBRATION_MIN_SAMPLES = 12
 CALIBRATION_MAX_SAMPLES = 40
@@ -131,7 +70,18 @@ def calibration_similarity(expected, recognized):
     recognized_words = calibration_words(recognized)
     if not expected_words:
         return 0.0
-    return difflib.SequenceMatcher(None, expected_words, recognized_words).ratio()
+    previous = [0] * (len(recognized_words) + 1)
+    current = [0] * (len(recognized_words) + 1)
+    for expected_word in expected_words:
+        for index, recognized_word in enumerate(recognized_words):
+            current[index + 1] = (
+                previous[index] + 1
+                if expected_word == recognized_word
+                else max(current[index], previous[index + 1])
+            )
+        previous, current = current, [0] * (len(recognized_words) + 1)
+    total = len(expected_words) + len(recognized_words)
+    return 2 * previous[-1] / total if total else 0.0
 
 
 KEY_NAMES = {
@@ -640,6 +590,13 @@ class DyakTray:
             self.calibration_dialog.raise_()
             self.calibration_dialog.activateWindow()
             return
+        if not CALIBRATION_PHRASES:
+            QMessageBox.critical(
+                self.settings,
+                "Калибровка недоступна",
+                "Не найден общий список фраз для калибровки. Переустановите Дьяк.",
+            )
+            return
         try:
             status = subprocess.run(
                 [str(BIN), "status"], text=True, capture_output=True, timeout=1
@@ -786,25 +743,21 @@ class DyakTray:
             phrase = phrase_corrections.setdefault(
                 recognized, {"to": expected, "count": 0}
             )
-            phrase["to"] = expected
+            phrase["to"] = item["expected"]
             phrase["count"] += 1
 
-            matcher = difflib.SequenceMatcher(
-                None, recognized.split(), expected.split()
-            )
-            for tag, old_start, old_end, new_start, new_end in matcher.get_opcodes():
-                old = recognized.split()[old_start:old_end]
-                new = expected.split()[new_start:new_end]
-                if tag != "replace" or len(old) != len(new):
+            old_words = recognized.split()
+            new_words = expected.split()
+            if len(old_words) != len(new_words):
+                continue
+            for source, target in zip(old_words, new_words):
+                if source == target:
                     continue
-                for source, target in zip(old, new):
-                    if source == target:
-                        continue
-                    correction = word_corrections.setdefault(
-                        source, {"to": target, "count": 0}
-                    )
-                    correction["to"] = target
-                    correction["count"] += 1
+                correction = word_corrections.setdefault(
+                    source, {"to": target, "count": 0}
+                )
+                correction["to"] = target
+                correction["count"] += 1
 
         return {
             "version": 1,

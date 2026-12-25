@@ -26,8 +26,10 @@ bash common/scripts/install.sh
 bash android/build.sh
 ```
 
-APK появится в `android/Дьяк.apk`. ONNX-модель Android скачивает при первом
-запуске и затем использует без сети.
+В GitHub Release загружаются четыре сборки: обычный Linux-бинарник `linux/dyak`,
+`Dyak-0.3.5-linux-x86_64.AppImage`, `Dyak-0.3.5-windows-x86_64.exe` и
+`Dyak-0.3.5-android.apk`. ONNX-модель Android скачивает при первом запуске и
+затем использует без сети.
 
 Готовые Linux- и Windows-бинарники, если они присутствуют в каталоге, являются
 локальными артефактами конкретной сборки; кэши компиляции в репозиторий не входят.

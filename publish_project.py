@@ -8,12 +8,16 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
 PROJECT = Path(__file__).resolve().parent
+VERSION_MATCH = re.search(r'(?m)^version = "([^"]+)"', (PROJECT / "common/Cargo.toml").read_text(encoding="utf-8"))
+if VERSION_MATCH is None:
+    raise RuntimeError("Не удалось определить версию Дьяка из common/Cargo.toml")
+PROGRAM_VERSION = VERSION_MATCH.group(1)
+RELEASE_TAG = f"v{PROGRAM_VERSION}"
 GITHUB_REPOSITORY = "ShchukarevAN/dyak"
 GITHUB_REMOTE_URL = "https://github.com/ShchukarevAN/dyak.git"
 EXPECTED_REMOTE = "github.com/shchukarevan/dyak"
@@ -30,8 +34,9 @@ BUILD_COMMANDS = (
 )
 BUILD_ARTIFACTS = (
     Path("linux/dyak"),
-    Path("windows/Дьяк.exe"),
-    Path("android/Дьяк.apk"),
+    Path(f"linux/Dyak-{PROGRAM_VERSION}-linux-x86_64.AppImage"),
+    Path(f"windows/Dyak-{PROGRAM_VERSION}-windows-x86_64.exe"),
+    Path(f"android/Dyak-{PROGRAM_VERSION}-android.apk"),
 )
 SENSITIVE_NAMES = {
     ".env",
@@ -232,7 +237,7 @@ def ensure_gh() -> None:
 
 
 def default_tag() -> str:
-    return datetime.now().astimezone().strftime("build-%Y%m%d-%H%M%S")
+    return RELEASE_TAG
 
 
 def ensure_tag_available(tag: str) -> None:
@@ -244,7 +249,7 @@ def ensure_tag_available(tag: str) -> None:
         raise PublishError(f"Тег {tag} уже существует на GitHub. Запустите публикацию с другим --tag.")
 
 
-def build_all() -> None:
+def build_all() -> list[Path]:
     for platform, command in BUILD_COMMANDS:
         print(f"\n=== Сборка {platform} ===", flush=True)
         result = subprocess.run(command, cwd=PROJECT)
@@ -258,6 +263,7 @@ def build_all() -> None:
         if path.stat().st_size >= MAX_RELEASE_ASSET_SIZE:
             raise PublishError(f"{artifact} превышает лимит размера одного GitHub Release asset (2 GiB).")
         print(f"Артефакт: {artifact} ({path.stat().st_size / (1024 * 1024):.1f} MiB)")
+    return list(BUILD_ARTIFACTS)
 
 
 def push_pending() -> bool:
@@ -292,20 +298,20 @@ def push_pending() -> bool:
     return True
 
 
-def create_release(tag: str) -> bool:
+def create_release(tag: str, artifacts: list[Path]) -> bool:
     commit = git(["rev-parse", "HEAD"]).stdout.strip()
     command = [
         "gh",
         "release",
         "create",
         tag,
-        *(str(path) for path in BUILD_ARTIFACTS),
+        *(str(path) for path in artifacts),
         "--repo",
         GITHUB_REPOSITORY,
         "--target",
         commit,
         "--title",
-        f"Дьяк {tag}",
+        f"Дьяк {PROGRAM_VERSION}",
         "--generate-notes",
     ]
     result = subprocess.run(command, cwd=PROJECT, text=True, encoding="utf-8", errors="replace")
@@ -349,11 +355,11 @@ def publish(message: str | None, tag: str | None) -> int:
 
     if not sys.stdin.isatty():
         raise PublishError("Режим --apply требует интерактивного подтверждения в терминале.")
-    if not confirm("Выполнить три сборки, создать коммит, отправить его и загрузить артефакты в Release?"):
+    if not confirm("Собрать Linux, Windows и Android (4 файла), создать коммит, отправить его и загрузить артефакты в Release?"):
         print("Отменено. Сборка и публикация не запускались.")
         return 0
 
-    build_all()
+    artifacts = build_all()
 
     staged_deletions_raw = git(
         ["diff", "--cached", "--diff-filter=D", "--name-only", "-z"],
@@ -425,14 +431,14 @@ def publish(message: str | None, tag: str | None) -> int:
     if not push_pending():
         print("Release не создавался, поскольку коммит не подтверждён на origin/main.")
         return 1
-    return 0 if create_release(selected_tag) else 1
+    return 0 if create_release(selected_tag, artifacts) else 1
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apply", action="store_true", help="собрать, создать commit + push и загрузить сборки в GitHub Release")
     parser.add_argument("--message", help="сообщение коммита")
-    parser.add_argument("--tag", help="тег GitHub Release; по умолчанию build-ГГГГММДД-ЧЧММСС")
+    parser.add_argument("--tag", help=f"тег GitHub Release (по умолчанию {RELEASE_TAG})")
     args = parser.parse_args()
     try:
         if not args.apply:
